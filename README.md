@@ -26,7 +26,8 @@ ticket-app-sdd/
 ├── frontend/                 # React SPA, typed API client, hooks, Playwright E2E tests
 ├── specs/001-sla-tracking/   # SLA feature spec, plan, tasks, data model, quickstart, contract
 ├── specs/002-ai-triage-streaming/ # AI triage/chat feature artifacts and contracts
-├── docs/                     # architecture.md (system wiring and conventions)
+├── specs/003-test-pyramid-refactor/ # Test pyramid, E2E, and safe-refactor artifacts
+├── docs/                     # architecture.md (system wiring) and qa-handoff.md (QA-to-Dev handoff)
 ├── .cursor/rules/            # Cursor rules: backend-fastapi, frontend-react, project-conventions
 └── AGENTS.md                 # Repo map, commands, and cross-cutting gotchas
 ```
@@ -92,13 +93,56 @@ uv run python -m eval.run_eval --input eval/synthetic_tickets.json --output eval
 # Frontend (from frontend/)
 npm run lint                      # ESLint
 npm run build                     # tsc -b + vite build
-npm run test:e2e                  # Playwright, Microsoft Edge channel, 4 SLA/auth tests
+npm run test:e2e                  # Playwright, Microsoft Edge channel, 7 E2E tests
 ```
 
 E2E tests start the backend and frontend automatically and use an isolated `e2e_tickets.db`.
 The AI evaluation scores all 20 synthetic tickets and fails the command if structured-output
 validity drops below 95%, category accuracy below 80%, or any ticket errors; it also reports token
 usage and mean/p95 latency in `eval/report.json`.
+
+## Day 16: Test Pyramid, Playwright E2E & Safe Refactor
+
+Delivered under `specs/003-test-pyramid-refactor/` without changing runtime behaviour.
+
+### Backend coverage and safe refactor
+
+- **Coverage enforcement:** an 80% floor is configured in `backend/pyproject.toml`
+  (`[tool.coverage.report] fail_under = 80`, branch coverage enabled). The full suite reports
+  **159 passing tests at 99.70% total coverage**, with AI tests fully mocked and deterministic
+  (no live provider calls).
+- **Safe refactor:** `backend/app/ai/triage.py` decomposes `suggest_triage` into
+  single-responsibility helpers (prompt/content builders, completion request, JSON extraction and
+  parsing, retry classification, and a typed per-attempt outcome) while
+  `backend/tests/test_ai.py` remains byte-for-byte unchanged.
+
+### Playwright E2E on Microsoft Edge
+
+- The suite runs on Microsoft Edge via `channel: 'msedge'` in `frontend/playwright.config.ts`
+  (one worker, isolated `backend/e2e_tickets.db`) and writes HTML reporting to
+  `frontend/playwright-report/` (generated, gitignored).
+- `frontend/tests/e2e/ticket-lifecycle.spec.ts` covers create → update → close and was verified
+  across 3 consecutive runs.
+- `frontend/tests/e2e/ai-triage.spec.ts` covers the route-mocked `POST /ai/triage` flow plus a
+  failure fallback (a `502` response that still allows manual ticket creation).
+
+### QA-to-Dev handoff
+
+`docs/qa-handoff.md` records the handoff between exploratory QA and development: the mandated
+defect-report format, five exploratory charters (`CH-01`–`CH-05`), three QA Playwright scenarios
+(`QA-E2E-01`–`QA-E2E-03`), the defect log (`DEF-001`–`DEF-003`), and a five-line reflection.
+
+### Day 16 verification commands
+
+Run each block from the repository root:
+
+```powershell
+# Backend
+cd backend && uv run python -m pytest && uv run python -m ruff check .
+
+# Frontend
+cd frontend && npm run lint && npm run build && npm run test:e2e
+```
 
 ## Pull request
 
