@@ -47,11 +47,12 @@ Expected:
 Run the same command three consecutive times and confirm identical pass/fail counts and coverage
 totals.
 
-Targeted checks while reviewing gaps:
+Targeted checks while reviewing gaps (coverage is skipped with `--no-cov` so a subset run is not
+judged against the whole-application floor):
 
 ```powershell
-uv run python -m pytest -q tests/test_ai_edge_cases.py
-uv run python -m pytest -q tests/test_core_edge_cases.py
+uv run python -m pytest -q tests/test_ai_edge_cases.py --no-cov
+uv run python -m pytest -q tests/test_core_edge_cases.py --no-cov
 uv run python -m pytest -q --cov=app --cov-branch --cov-report=term-missing
 ```
 
@@ -74,13 +75,15 @@ After the `triage.py` refactor is implemented, run:
 
 ```powershell
 cd backend
-uv run python -m pytest -q tests/test_ai.py
+uv run python -m pytest -q tests/test_ai.py --no-cov
 uv run python -m ruff check .
 ```
 
-Expected: the frozen AI tests pass unchanged and lint is clean. Manually review the success,
-retry-success, retry-failure, missing-client, malformed-output, non-object JSON, timeout, and
-deadline-exhausted cases against [contracts/behavior-freeze.md](./contracts/behavior-freeze.md).
+Expected: the frozen AI tests pass unchanged and lint is clean. `--no-cov` is required for this
+subset run because the default command enforces the whole-application coverage floor. Manually
+review the success, retry-success, retry-failure, missing-client, malformed-output, non-object JSON,
+timeout, and deadline-exhausted cases against
+[contracts/behavior-freeze.md](./contracts/behavior-freeze.md).
 
 ## 4. Frontend static gates
 
@@ -110,10 +113,11 @@ Expected:
 Open the report:
 
 ```powershell
-Start-Process frontend/playwright-report/index.html
+Start-Process playwright-report/index.html
 ```
 
-Replace `Start-Process` with the equivalent command if your browser association differs.
+Run this from `frontend/` (the report path is relative to that directory). Replace `Start-Process`
+with the equivalent command if your browser association differs.
 
 ## 6. Lifecycle three-run proof
 
