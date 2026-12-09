@@ -12,5 +12,11 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+# Coverage artifacts
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
 # Local environment files
 .env
