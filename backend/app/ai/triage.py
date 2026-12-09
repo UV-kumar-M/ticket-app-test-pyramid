@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from openai import (
@@ -29,6 +30,15 @@ FALLBACK_REPLY = (
     "and follow up with you shortly."
 )
 _TRANSIENT_ERRORS = (APITimeoutError, APIConnectionError, RateLimitError, InternalServerError)
+
+
+@dataclass(frozen=True)
+class _AttemptOutcome:
+    """Result of a single provider attempt."""
+
+    response: TriageResponse | None = None
+    error: Exception | None = None
+    retryable: bool = False
 
 
 def manual_fallback() -> TriageResponse:
@@ -68,16 +78,71 @@ def _extract_json(text: str) -> dict[str, Any]:
     return data
 
 
+def _build_user_content(payload: TriageRequest) -> str:
+    return (
+        f"Title: {mask_pii(payload.title)}\n"
+        f"Description: {mask_pii(payload.description)}"
+    )
+
+
+def _build_messages(system_prompt: str, user_content: str) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_content},
+    ]
+
+
+async def _request_completion(
+    client: Any, messages: list[dict[str, str]], remaining: float
+) -> str:
+    response = await asyncio.wait_for(
+        client.chat.completions.create(
+            model=settings.groq_model,
+            messages=messages,
+            response_format={"type": "json_object"},
+            temperature=0,
+        ),
+        timeout=remaining,
+    )
+    return (response.choices[0].message.content or "").strip()
+
+
+def _parse_suggestion(content: str) -> TriageResponse:
+    parsed = TriageLLMOutput.model_validate(_extract_json(content))
+    return TriageResponse(
+        category=parsed.category.value,
+        priority=parsed.priority.value,
+        suggested_reply=parsed.suggested_reply,
+        source="ai",
+    )
+
+
+def _is_retryable(exc: Exception) -> bool:
+    return isinstance(
+        exc,
+        (ValidationError, ValueError, json.JSONDecodeError, *_TRANSIENT_ERRORS, RuntimeError),
+    )
+
+
+async def _run_attempt(
+    client: Any, messages: list[dict[str, str]], remaining: float
+) -> _AttemptOutcome:
+    try:
+        content = await _request_completion(client, messages, remaining)
+        return _AttemptOutcome(response=_parse_suggestion(content))
+    except Exception as exc:  # noqa: BLE001 - classified, never re-raised
+        return _AttemptOutcome(error=exc, retryable=_is_retryable(exc))
+
+
 async def suggest_triage(payload: TriageRequest) -> TriageResponse:
     """Return an AI suggestion or a safe manual fallback."""
     client = ai_client.get_ai_client()
     if client is None:
         return manual_fallback()
 
-    system_prompt = load_prompt(f"{TRIAGE_PROMPT_VERSION}.txt")
-    user_content = (
-        f"Title: {mask_pii(payload.title)}\n"
-        f"Description: {mask_pii(payload.description)}"
+    messages = _build_messages(
+        load_prompt(f"{TRIAGE_PROMPT_VERSION}.txt"),
+        _build_user_content(payload),
     )
     deadline = time.monotonic() + settings.ai_timeout_seconds
     last_error: Exception | None = None
@@ -86,37 +151,14 @@ async def suggest_triage(payload: TriageRequest) -> TriageResponse:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        try:
-            response = await asyncio.wait_for(
-                client.chat.completions.create(
-                    model=settings.groq_model,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_content},
-                    ],
-                    response_format={"type": "json_object"},
-                    temperature=0,
-                ),
-                timeout=remaining,
-            )
-            content = (response.choices[0].message.content or "").strip()
-            data = _extract_json(content)
-            parsed = TriageLLMOutput.model_validate(data)
-            return TriageResponse(
-                category=parsed.category.value,
-                priority=parsed.priority.value,
-                suggested_reply=parsed.suggested_reply,
-                source="ai",
-            )
-        except (ValidationError, ValueError, json.JSONDecodeError, *_TRANSIENT_ERRORS, RuntimeError) as exc:
-            last_error = exc
-            # retry only if we have budget for a second attempt
-            if attempt == 0 and (deadline - time.monotonic()) > 0:
-                continue
-            break
-        except Exception as exc:  # noqa: BLE001 - fall back safely
-            last_error = exc
-            break
+        outcome = await _run_attempt(client, messages, remaining)
+        if outcome.response is not None:
+            return outcome.response
+        last_error = outcome.error
+        # retry only if the error is retryable and we have budget for a second attempt
+        if attempt == 0 and outcome.retryable and (deadline - time.monotonic()) > 0:
+            continue
+        break
 
     if last_error is not None:
         logger.info("AI triage fallback used: %s", type(last_error).__name__)
